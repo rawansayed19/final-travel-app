@@ -433,6 +433,3 @@ with st.expander("How the recommendation score works"):
         "the same score are ordered by how close their daily cost is to the typical "
         "cost of your budget."
     )
-
-        "cost of your budget."
-    )
