@@ -263,7 +263,7 @@ def shorten(text, limit=450):
 # 5) Form state (so "Clear all" can reset everything)
 # ---------------------------------------------------------------
 DEFAULTS = {"f_budget": "Medium", "f_duration": "1 week", "f_weather": "Moderate",
-            "f_activities": ["History"], "f_month": None, "f_group": None}
+            "f_activities": ["History"], "f_month": "Any", "f_group": "Any"}
 for _k, _v in DEFAULTS.items():
     st.session_state.setdefault(_k, _v)
 
@@ -304,6 +304,9 @@ st.markdown(f"""
     margin-top: 1.5rem;
     margin-bottom: 1.5rem;
 }}
+/* Dropdowns: no blinking text cursor and a normal pointer, so they do not look typeable */
+[data-baseweb="select"] input {{ caret-color: transparent !important; cursor: pointer !important; }}
+[data-baseweb="select"] * {{ cursor: pointer; }}
 </style>
 """, unsafe_allow_html=True)
 st.title("🌍 Smart Travel Destination Recommender")
@@ -318,19 +321,18 @@ budget_help = " | ".join(
 
 with st.form("preferences"):
     c1, c2 = st.columns(2)
-    c1.radio("Budget", BUDGET_OPTIONS, key="f_budget", horizontal=True, help=budget_help)
-    c2.radio("Trip duration", list(DURATION_OPTIONS), key="f_duration", horizontal=True)
-    c1.radio("Preferred weather", WEATHER_OPTIONS, key="f_weather", horizontal=True,
-             help="Hot: tropical and desert. Moderate: temperate and "
-                  "Mediterranean. Cold: cold climates.")
-    st.pills("What do you love to do? (choose one or more)", ACTIVITY_OPTIONS,
-             selection_mode="multi", key="f_activities")
-    st.pills("Travel month (optional)", MONTH_OPTIONS[1:], selection_mode="single",
-             key="f_month",
-             help="Destinations where this month is one of the best months get "
-                  "extra points. Leave it empty if any month works.")
-    st.pills("Who is travelling? (optional)", GROUP_OPTIONS[1:], selection_mode="single",
-             key="f_group", help="Leave it empty if the group type does not matter.")
+    c1.selectbox("Budget", BUDGET_OPTIONS, key="f_budget", help=budget_help)
+    c2.selectbox("Trip duration", list(DURATION_OPTIONS), key="f_duration")
+    c1.selectbox("Preferred weather", WEATHER_OPTIONS, key="f_weather",
+                 help="Hot: tropical and desert. Moderate: temperate and "
+                      "Mediterranean. Cold: cold climates.")
+    c2.multiselect("What do you love to do? (one or more)", ACTIVITY_OPTIONS,
+                   key="f_activities")
+    c1.selectbox("Travel month", MONTH_OPTIONS, key="f_month",
+                 help="Destinations where this month is one of the best "
+                      "months get extra points. Choose Any to ignore it.")
+    c2.selectbox("Who is travelling?", GROUP_OPTIONS, key="f_group",
+                 help="Choose Any to ignore the group type.")
     b1, b2, _ = st.columns([2, 1, 3])
     submitted = b1.form_submit_button("Find my destinations", type="primary")
     b2.form_submit_button("Clear all", on_click=clear_all)
@@ -347,8 +349,8 @@ if submitted:
             duration=st.session_state["f_duration"],
             activities=list(chosen),
             weather=st.session_state["f_weather"],
-            month=st.session_state["f_month"] or "Any",
-            group=st.session_state["f_group"] or "Any")
+            month=st.session_state["f_month"],
+            group=st.session_state["f_group"])
 
 query = st.session_state.get("query")
 if query:
