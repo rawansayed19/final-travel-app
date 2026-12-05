@@ -3,8 +3,10 @@
 # Needs travel_dataset.csv in the same folder as this file.
 
 from pathlib import Path
+from urllib.parse import quote
 
 import pandas as pd
+import requests
 import streamlit as st
 
 DATA_PATH = Path(__file__).parent / "travel_dataset.csv"
@@ -200,7 +202,80 @@ def make_csv(results, maxp):
 
 
 # ---------------------------------------------------------------
-# 4) User interface
+# 4) Destination information (short text + photo from Wikipedia)
+# ---------------------------------------------------------------
+WIKI_API = "https://en.wikipedia.org/api/rest_v1/page/summary/"
+# Wikipedia page titles for names that do not match the dataset name directly
+WIKI_TITLES = {
+    "Gizeh, Egypt": "Giza", "Malé, Maldives": "Malé",
+    "Perth, Australia": "Perth, Western Australia", "Fiji, Fiji": "Fiji",
+    "Tahiti, French Polynesia": "Tahiti", "Singapore, Singapore": "Singapore",
+    "Seychelles, Seychelles": "Seychelles", "Zanzibar City, Tanzania": "Zanzibar City",
+    "Hoi An, Vietnam": "Hội An", "Reykjavik, Iceland": "Reykjavík",
+    "Cartagena, Colombia": "Cartagena, Colombia", "Santiago, Chile": "Santiago",
+    "Medellín, Colombia": "Medellín", "Bali, Indonesia": "Bali",
+}
+
+
+@st.cache_data(ttl=7 * 24 * 3600, show_spinner=False)
+def fetch_info(name):
+    """Look the destination up on Wikipedia. Raises LookupError when nothing is found
+    (so failed lookups are never cached)."""
+    city = name.split(",")[0].strip()
+    headers = {"User-Agent": "SmartTravelRecommender/1.0 (student project)"}
+    for title in [WIKI_TITLES.get(name), city, name]:
+        if not title:
+            continue
+        try:
+            resp = requests.get(WIKI_API + quote(title.replace(" ", "_"), safe=""),
+                                headers=headers, timeout=5)
+            if resp.status_code != 200:
+                continue
+            data = resp.json()
+            if data.get("type") == "disambiguation" or not data.get("extract"):
+                continue
+            return {
+                "text": data["extract"],
+                "image": (data.get("thumbnail") or {}).get("source"),
+                "url": ((data.get("content_urls") or {}).get("desktop") or {}).get("page"),
+            }
+        except Exception:
+            continue
+    raise LookupError(name)
+
+
+def destination_info(name):
+    try:
+        return fetch_info(name)
+    except Exception:
+        return None
+
+
+def shorten(text, limit=450):
+    """Cut a long text at the end of a sentence."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    return cut[:cut.rfind(". ") + 1] if ". " in cut else cut.rstrip() + "..."
+
+
+# ---------------------------------------------------------------
+# 5) Form state (so "Clear all" can reset everything)
+# ---------------------------------------------------------------
+DEFAULTS = {"f_budget": "Medium", "f_duration": "1 week", "f_weather": "Moderate",
+            "f_activities": ["History"], "f_month": None, "f_group": None}
+for _k, _v in DEFAULTS.items():
+    st.session_state.setdefault(_k, _v)
+
+
+def clear_all():
+    for k, v in DEFAULTS.items():
+        st.session_state[k] = v
+    st.session_state.pop("query", None)
+
+
+# ---------------------------------------------------------------
+# 6) User interface
 # ---------------------------------------------------------------
 st.set_page_config(page_title="Smart Travel Recommender", page_icon="🌍")
 # Background: aurora sky image (change BACKGROUND_URL to use any other image)
@@ -209,6 +284,7 @@ BACKGROUND_URL = "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b9/Virm
 st.markdown(f"""
 <style>
 .stApp {{
+    color-scheme: light;
     background-image:
         linear-gradient(rgba(5, 10, 30, 0.35), rgba(5, 10, 30, 0.35)),
         url("{BACKGROUND_URL}"),
@@ -218,8 +294,11 @@ st.markdown(f"""
     background-attachment: fixed;
 }}
 [data-testid="stHeader"] {{ background: transparent; }}
+/* Content panel: ~70% white so the background photo shows through, with a soft blur */
 .block-container {{
-    background: rgba(255, 255, 255, 0.90);
+    background: rgba(255, 255, 255, 0.70);
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
     border-radius: 18px;
     padding: 2rem 2.5rem !important;
     margin-top: 1.5rem;
@@ -239,29 +318,37 @@ budget_help = " | ".join(
 
 with st.form("preferences"):
     c1, c2 = st.columns(2)
-    budget = c1.selectbox("Budget", BUDGET_OPTIONS, index=1, help=budget_help)
-    duration = c2.selectbox("Trip duration", list(DURATION_OPTIONS), index=1)
-    weather = c1.selectbox("Preferred weather", WEATHER_OPTIONS, index=1,
-                           help="Hot: tropical and desert. Moderate: temperate and "
-                                "Mediterranean. Cold: cold climates.")
-    activities = c2.multiselect("What do you love to do? (one or more)",
-                                ACTIVITY_OPTIONS, default=["History"])
-    month = c1.selectbox("Travel month", MONTH_OPTIONS, index=0,
-                         help="Destinations where this month is one of the best "
-                              "months get extra points. Choose Any to ignore it.")
-    group = c2.selectbox("Who is travelling?", GROUP_OPTIONS, index=0,
-                         help="Choose Any to ignore the group type.")
-    submitted = st.form_submit_button("Find my destinations", type="primary")
+    c1.radio("Budget", BUDGET_OPTIONS, key="f_budget", horizontal=True, help=budget_help)
+    c2.radio("Trip duration", list(DURATION_OPTIONS), key="f_duration", horizontal=True)
+    c1.radio("Preferred weather", WEATHER_OPTIONS, key="f_weather", horizontal=True,
+             help="Hot: tropical and desert. Moderate: temperate and "
+                  "Mediterranean. Cold: cold climates.")
+    st.pills("What do you love to do? (choose one or more)", ACTIVITY_OPTIONS,
+             selection_mode="multi", key="f_activities")
+    st.pills("Travel month (optional)", MONTH_OPTIONS[1:], selection_mode="single",
+             key="f_month",
+             help="Destinations where this month is one of the best months get "
+                  "extra points. Leave it empty if any month works.")
+    st.pills("Who is travelling? (optional)", GROUP_OPTIONS[1:], selection_mode="single",
+             key="f_group", help="Leave it empty if the group type does not matter.")
+    b1, b2, _ = st.columns([2, 1, 3])
+    submitted = b1.form_submit_button("Find my destinations", type="primary")
+    b2.form_submit_button("Clear all", on_click=clear_all)
 
 if submitted:
-    if not activities:
+    chosen = st.session_state["f_activities"] or []
+    if not chosen:
         st.session_state.pop("query", None)
         st.warning("Please choose at least one activity.")
     else:
         # Saved so the results stay on screen after pressing a download button
         st.session_state["query"] = dict(
-            budget=budget, duration=duration, activities=activities,
-            weather=weather, month=month, group=group)
+            budget=st.session_state["f_budget"],
+            duration=st.session_state["f_duration"],
+            activities=list(chosen),
+            weather=st.session_state["f_weather"],
+            month=st.session_state["f_month"] or "Any",
+            group=st.session_state["f_group"] or "Any")
 
 query = st.session_state.get("query")
 if query:
@@ -278,6 +365,8 @@ if query:
 
     st.subheader("Top recommendations")
     st.caption(summary)
+    st.caption("These results are for your last search. Press “Find my destinations” "
+               "again after changing your choices.")
 
     for rank, (_, r) in enumerate(results.iterrows(), 1):
         stars = round(r["match_pct"] / 20)
@@ -296,6 +385,18 @@ if query:
                 f"**Estimated trip cost:** about ${int(r['trip_cost']):,} "
                 f"for {int(r['days'])} days (${int(r['typical_cost_per_day_usd'])}/day)"
             )
+            with st.expander("About this destination"):
+                info = destination_info(r["name"])
+                if info:
+                    if info["image"]:
+                        st.image(info["image"], width=320)
+                    st.write(shorten(info["text"]))
+                    st.caption("Source: Wikipedia")
+                else:
+                    st.write("No description could be loaded for this destination right now.")
+                st.link_button(
+                    "More photos",
+                    "https://www.google.com/search?tbm=isch&q=" + quote(r["name"] + " travel"))
             with st.expander("Why this score?"):
                 for k in active:
                     st.progress(
@@ -330,5 +431,8 @@ with st.expander("How the recommendation score works"):
         "(20%). If you choose a travel month or a group type, they also count "
         "(10% each) and the other weights shrink proportionally. Destinations with "
         "the same score are ordered by how close their daily cost is to the typical "
+        "cost of your budget."
+    )
+
         "cost of your budget."
     )
